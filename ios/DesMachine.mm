@@ -20,18 +20,6 @@ static NSString *const FORMAT_HEX = @"HEX";
 
 @implementation DesMachine
 
-#pragma mark - Initialization
-
-- (instancetype)init {
-    self = [super init];
-    if (self) {
-        _mode = MODE_ECB;
-        _padding = PADDING_PKCS7;
-        _outputFormat = FORMAT_BASE64;
-    }
-    return self;
-}
-
 #pragma mark - TurboModule
 
 - (std::shared_ptr<facebook::react::TurboModule>)getTurboModule:
@@ -48,93 +36,142 @@ static NSString *const FORMAT_HEX = @"HEX";
 #pragma mark - NativeDesMachineSpec Methods
 
 /**
- * Set the DES machine parameters including key, mode, padding, and output format.
- * @param params NSDictionary containing:
+ * Encrypt the provided plaintext using DES algorithm.
+ * Stateless operation - all parameters are passed with each call.
+ *
+ * @param params DesMachineParams containing:
  *   - key: NSString (required, minimum 8 characters)
  *   - mode: NSString (optional, default: ECB) - ECB, CBC, CFB, OFB, CTR
  *   - padding: NSString (optional, default: PKCS7) - PKCS7, ISO10126, ZERO, NONE
  *   - outputFormat: NSString (optional, default: BASE64) - BASE64, HEX
+ * @param text The plaintext to encrypt
+ * @return Encrypted string in the configured output format (BASE64 or HEX)
  */
-- (void)setMachineParams:(JS::NativeDesMachine::DesMachineParams &)params {
+- (NSString *)encrypt:(JS::NativeDesMachine::DesMachineParams &)params
+                 text:(NSString *)text {
+    // Parse parameters
     NSString *key = params.key();
-    
     if (!key || key.length < 8) {
         @throw [NSException exceptionWithName:@"InvalidKeyException"
                                        reason:@"DES key must be at least 8 characters long"
                                      userInfo:nil];
     }
     
-    // Extract optional parameters with defaults
-    // Codegen returns NSString* (nil if not provided) for optional string params
-    NSString *modeParam = params.mode();
-    NSString *paddingParam = params.padding();
-    NSString *outputFormatParam = params.outputFormat();
-    
-    self.mode = (modeParam && modeParam.length > 0) ? modeParam : MODE_ECB;
-    self.padding = (paddingParam && paddingParam.length > 0) ? paddingParam : PADDING_PKCS7;
-    self.outputFormat = (outputFormatParam && outputFormatParam.length > 0) ? outputFormatParam : FORMAT_BASE64;
-    
-    // Initialize secret key (DES uses 8 bytes)
-    NSData *keyData = [key dataUsingEncoding:NSUTF8StringEncoding];
-    self.secretKey = [keyData subdataWithRange:NSMakeRange(0, MIN(8, keyData.length))];
-    
-    // Pad key to 8 bytes if needed
-    if (self.secretKey.length < 8) {
-        NSMutableData *paddedKey = [NSMutableData dataWithData:self.secretKey];
-        [paddedKey setLength:8];
-        self.secretKey = paddedKey;
-    }
-    
-    // Initialize IV for modes that require it (use first 8 bytes of key)
-    if (![self.mode isEqualToString:MODE_ECB]) {
-        self.ivData = [self.secretKey copy];
-    } else {
-        self.ivData = nil;
-    }
-}
-
-/**
- * Encrypt the provided plaintext using DES algorithm.
- * @param text The plaintext to encrypt
- * @return Encrypted string in the configured output format (BASE64 or HEX)
- */
-- (NSString *)encrypt:(NSString *)text {
-    if (!self.secretKey) {
-        @throw [NSException exceptionWithName:@"NotInitializedException"
-                                       reason:@"DES not initialized. Call setMachineParams() first."
+    NSString *iv = params.iv();
+    if (iv && iv.length != 8) {
+        @throw [NSException exceptionWithName:@"InvalidIVException"
+                                       reason:@"IV must be exactly 8 characters long"
                                      userInfo:nil];
     }
     
-    NSData *inputData = [text dataUsingEncoding:NSUTF8StringEncoding];
-    NSData *paddedData = [self applyPadding:inputData];
-    NSData *encryptedData = [self performDESOperation:kCCEncrypt onData:paddedData];
+    NSString *mode = params.mode() ?: MODE_ECB;
+    NSString *padding = params.padding() ?: PADDING_PKCS7;
+    NSString *outputFormat = params.outputFormat() ?: FORMAT_BASE64;
     
-    return [self formatOutput:encryptedData];
+    // Prepare key and IV
+    NSData *keyData = [self prepareKey:key];
+    NSData *ivData = nil;
+    if (![mode isEqualToString:MODE_ECB]) {
+        ivData = iv ? [self prepareIV:iv] : keyData;
+    }
+    
+    // Encrypt
+    NSData *inputData = [text dataUsingEncoding:NSUTF8StringEncoding];
+    NSData *paddedData = [self applyPadding:inputData withPadding:padding];
+    NSData *encryptedData = [self performDESOperation:kCCEncrypt
+                                               onData:paddedData
+                                              withKey:keyData
+                                                   iv:ivData
+                                                 mode:mode
+                                              padding:padding];
+    
+    return [self formatOutput:encryptedData withFormat:outputFormat];
 }
 
 /**
  * Decrypt the provided ciphertext using DES algorithm.
+ * Stateless operation - all parameters are passed with each call.
+ *
+ * @param params DesMachineParams containing:
+ *   - key: NSString (required, minimum 8 characters)
+ *   - mode: NSString (optional, default: ECB) - ECB, CBC, CFB, OFB, CTR
+ *   - padding: NSString (optional, default: PKCS7) - PKCS7, ISO10126, ZERO, NONE
+ *   - outputFormat: NSString (optional, default: BASE64) - BASE64, HEX
  * @param text Encrypted string in the configured format (BASE64 or HEX)
  * @return Decrypted plaintext
  */
-- (NSString *)decrypt:(NSString *)text {
-    if (!self.secretKey) {
-        @throw [NSException exceptionWithName:@"NotInitializedException"
-                                       reason:@"DES not initialized. Call setMachineParams() first."
+- (NSString *)decrypt:(JS::NativeDesMachine::DesMachineParams &)params
+                 text:(NSString *)text {
+    // Parse parameters
+    NSString *key = params.key();
+    if (!key || key.length < 8) {
+        @throw [NSException exceptionWithName:@"InvalidKeyException"
+                                       reason:@"DES key must be at least 8 characters long"
                                      userInfo:nil];
     }
     
-    NSData *encryptedData = [self parseInput:text];
-    NSData *decryptedData = [self performDESOperation:kCCDecrypt onData:encryptedData];
-    NSData *unpaddedData = [self removePadding:decryptedData];
+    NSString *iv = params.iv();
+    if (iv && iv.length != 8) {
+        @throw [NSException exceptionWithName:@"InvalidIVException"
+                                       reason:@"IV must be exactly 8 characters long"
+                                     userInfo:nil];
+    }
+    
+    NSString *mode = params.mode() ?: MODE_ECB;
+    NSString *padding = params.padding() ?: PADDING_PKCS7;
+    NSString *outputFormat = params.outputFormat() ?: FORMAT_BASE64;
+    
+    // Prepare key and IV
+    NSData *keyData = [self prepareKey:key];
+    NSData *ivData = nil;
+    if (![mode isEqualToString:MODE_ECB]) {
+        ivData = iv ? [self prepareIV:iv] : keyData;
+    }
+    
+    // Decrypt
+    NSData *encryptedData = [self parseInput:text withFormat:outputFormat];
+    NSData *decryptedData = [self performDESOperation:kCCDecrypt
+                                               onData:encryptedData
+                                              withKey:keyData
+                                                   iv:ivData
+                                                 mode:mode
+                                              padding:padding];
+    NSData *unpaddedData = [self removePadding:decryptedData withPadding:padding];
     
     return [[NSString alloc] initWithData:unpaddedData encoding:NSUTF8StringEncoding];
 }
 
+#pragma mark - Key and IV Preparation
+
+- (NSData *)prepareKey:(NSString *)key {
+    NSData *keyData = [key dataUsingEncoding:NSUTF8StringEncoding];
+    NSData *secretKey = [keyData subdataWithRange:NSMakeRange(0, MIN(8, keyData.length))];
+    
+    // Pad key to 8 bytes if needed
+    if (secretKey.length < 8) {
+        NSMutableData *paddedKey = [NSMutableData dataWithData:secretKey];
+        [paddedKey setLength:8];
+        return paddedKey;
+    }
+    
+    return secretKey;
+}
+
+- (NSData *)prepareIV:(NSString *)iv {
+    NSData *ivData = [iv dataUsingEncoding:NSUTF8StringEncoding];
+    // IV must be exactly 8 bytes for DES
+    return [ivData subdataWithRange:NSMakeRange(0, MIN(8, ivData.length))];
+}
+
 #pragma mark - DES Operations
 
-- (NSData *)performDESOperation:(CCOperation)operation onData:(NSData *)data {
-    CCOptions options = [self getCCOptions];
+- (NSData *)performDESOperation:(CCOperation)operation
+                         onData:(NSData *)data
+                        withKey:(NSData *)key
+                             iv:(NSData *)iv
+                           mode:(NSString *)mode
+                        padding:(NSString *)padding {
+    CCOptions options = [self getCCOptionsForMode:mode padding:padding];
     
     size_t bufferSize = data.length + kCCBlockSizeDES;
     void *buffer = malloc(bufferSize);
@@ -144,9 +181,9 @@ static NSString *const FORMAT_HEX = @"HEX";
         operation,
         kCCAlgorithmDES,
         options,
-        self.secretKey.bytes,
+        key.bytes,
         kCCKeySizeDES,
-        self.ivData.bytes,
+        iv.bytes,
         data.bytes,
         data.length,
         buffer,
@@ -167,16 +204,16 @@ static NSString *const FORMAT_HEX = @"HEX";
     return result;
 }
 
-- (CCOptions)getCCOptions {
+- (CCOptions)getCCOptionsForMode:(NSString *)mode padding:(NSString *)padding {
     CCOptions options = 0;
     
     // ECB mode
-    if ([self.mode isEqualToString:MODE_ECB]) {
+    if ([mode isEqualToString:MODE_ECB]) {
         options |= kCCOptionECBMode;
     }
     
     // Padding
-    if ([self.padding isEqualToString:PADDING_PKCS7]) {
+    if ([padding isEqualToString:PADDING_PKCS7]) {
         options |= kCCOptionPKCS7Padding;
     }
     // For other padding types, we handle manually (no padding flag = NoPadding)
@@ -186,8 +223,8 @@ static NSString *const FORMAT_HEX = @"HEX";
 
 #pragma mark - Padding
 
-- (NSData *)applyPadding:(NSData *)data {
-    if ([self.padding isEqualToString:PADDING_PKCS7]) {
+- (NSData *)applyPadding:(NSData *)data withPadding:(NSString *)padding {
+    if ([padding isEqualToString:PADDING_PKCS7]) {
         // PKCS7 is handled by CommonCrypto
         return data;
     }
@@ -195,16 +232,16 @@ static NSString *const FORMAT_HEX = @"HEX";
     NSUInteger blockSize = kCCBlockSizeDES;
     NSUInteger paddingLength = blockSize - (data.length % blockSize);
     
-    if (paddingLength == blockSize && [self.padding isEqualToString:PADDING_NONE]) {
+    if (paddingLength == blockSize && [padding isEqualToString:PADDING_NONE]) {
         return data;
     }
     
     NSMutableData *paddedData = [NSMutableData dataWithData:data];
     
-    if ([self.padding isEqualToString:PADDING_ZERO] || [self.padding isEqualToString:PADDING_NONE]) {
+    if ([padding isEqualToString:PADDING_ZERO] || [padding isEqualToString:PADDING_NONE]) {
         // Zero padding
         [paddedData setLength:data.length + paddingLength];
-    } else if ([self.padding isEqualToString:PADDING_ISO10126]) {
+    } else if ([padding isEqualToString:PADDING_ISO10126]) {
         // ISO10126: random bytes followed by padding length
         uint8_t randomBytes[paddingLength];
         for (NSUInteger i = 0; i < paddingLength - 1; i++) {
@@ -217,13 +254,13 @@ static NSString *const FORMAT_HEX = @"HEX";
     return paddedData;
 }
 
-- (NSData *)removePadding:(NSData *)data {
-    if ([self.padding isEqualToString:PADDING_PKCS7]) {
+- (NSData *)removePadding:(NSData *)data withPadding:(NSString *)padding {
+    if ([padding isEqualToString:PADDING_PKCS7]) {
         // PKCS7 is handled by CommonCrypto
         return data;
     }
     
-    if ([self.padding isEqualToString:PADDING_ZERO]) {
+    if ([padding isEqualToString:PADDING_ZERO]) {
         // Find last non-zero byte
         const uint8_t *bytes = (const uint8_t *)data.bytes;
         NSInteger lastIndex = data.length - 1;
@@ -233,7 +270,7 @@ static NSString *const FORMAT_HEX = @"HEX";
         return [data subdataWithRange:NSMakeRange(0, lastIndex + 1)];
     }
     
-    if ([self.padding isEqualToString:PADDING_ISO10126]) {
+    if ([padding isEqualToString:PADDING_ISO10126]) {
         // Last byte indicates padding length
         const uint8_t *bytes = (const uint8_t *)data.bytes;
         uint8_t paddingLength = bytes[data.length - 1];
@@ -247,8 +284,8 @@ static NSString *const FORMAT_HEX = @"HEX";
 
 #pragma mark - Output Formatting
 
-- (NSString *)formatOutput:(NSData *)data {
-    if ([self.outputFormat isEqualToString:FORMAT_HEX]) {
+- (NSString *)formatOutput:(NSData *)data withFormat:(NSString *)format {
+    if ([format isEqualToString:FORMAT_HEX]) {
         NSMutableString *hexString = [NSMutableString stringWithCapacity:data.length * 2];
         const uint8_t *bytes = (const uint8_t *)data.bytes;
         for (NSUInteger i = 0; i < data.length; i++) {
@@ -261,8 +298,8 @@ static NSString *const FORMAT_HEX = @"HEX";
     return [data base64EncodedStringWithOptions:0];
 }
 
-- (NSData *)parseInput:(NSString *)text {
-    if ([self.outputFormat isEqualToString:FORMAT_HEX]) {
+- (NSData *)parseInput:(NSString *)text withFormat:(NSString *)format {
+    if ([format isEqualToString:FORMAT_HEX]) {
         NSMutableData *data = [NSMutableData dataWithCapacity:text.length / 2];
         for (NSUInteger i = 0; i < text.length; i += 2) {
             NSString *hexByte = [text substringWithRange:NSMakeRange(i, 2)];

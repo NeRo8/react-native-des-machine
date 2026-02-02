@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useMemo } from 'react';
 import {
   StyleSheet,
   Text,
@@ -8,9 +8,7 @@ import {
   Alert,
 } from 'react-native';
 import {
-  setMachineParams,
-  encrypt,
-  decrypt,
+  DesMachine,
   Mode,
   Padding,
   Format,
@@ -36,23 +34,24 @@ export default function App() {
   const [plaintext, setPlaintext] = useState('Hello World!');
   const [encrypted, setEncrypted] = useState('');
   const [decrypted, setDecrypted] = useState('');
-  const [isInitialized, setIsInitialized] = useState(false);
 
-  const handlePressInitialize = () => {
+  // Create machine instance when params change
+  const machine = useMemo(() => {
+    if (key.length < 8) return null;
     try {
-      setMachineParams({ key, mode, padding, outputFormat });
-      setIsInitialized(true);
-      setEncrypted('');
-      setDecrypted('');
-      Alert.alert('Success', 'DES Machine initialized!');
-    } catch (error) {
-      Alert.alert('Error', `Failed to initialize: ${error}`);
+      return new DesMachine({ key, mode, padding, outputFormat });
+    } catch {
+      return null;
     }
-  };
+  }, [key, mode, padding, outputFormat]);
 
   const handlePressEncrypt = () => {
+    if (!machine) {
+      Alert.alert('Error', 'Key must be at least 8 characters long');
+      return;
+    }
     try {
-      const result = encrypt(plaintext);
+      const result = machine.encrypt(plaintext);
       setEncrypted(result);
       setDecrypted('');
     } catch (error) {
@@ -61,8 +60,12 @@ export default function App() {
   };
 
   const handlePressDecrypt = () => {
+    if (!machine) {
+      Alert.alert('Error', 'Key must be at least 8 characters long');
+      return;
+    }
     try {
-      const result = decrypt(encrypted);
+      const result = machine.decrypt(encrypted);
       setDecrypted(result);
     } catch (error) {
       Alert.alert('Error', `Failed to decrypt: ${error}`);
@@ -84,6 +87,11 @@ export default function App() {
         value={key}
         onChangeText={setKey}
       />
+      {key.length > 0 && key.length < 8 && (
+        <Text style={styles.errorText}>
+          Key must be at least 8 characters ({key.length}/8)
+        </Text>
+      )}
 
       {/* Mode Dropdown */}
       <DropDownField
@@ -109,49 +117,44 @@ export default function App() {
         onValueChange={setOutputFormat}
       />
 
-      {/* Initialize Button */}
-      <TouchableOpacity style={styles.button} onPress={handlePressInitialize}>
-        <Text style={styles.buttonText}>Initialize</Text>
+      {/* Plaintext Input */}
+      <Text style={styles.label}>Plaintext</Text>
+      <TextInput
+        style={[styles.input, styles.multilineInput]}
+        placeholder="Enter text to encrypt"
+        value={plaintext}
+        onChangeText={setPlaintext}
+        multiline
+      />
+
+      {/* Encrypt Button */}
+      <TouchableOpacity
+        style={[styles.button, !machine && styles.buttonDisabled]}
+        onPress={handlePressEncrypt}
+        disabled={!machine}
+      >
+        <Text style={styles.buttonText}>Encrypt</Text>
       </TouchableOpacity>
 
-      {isInitialized && (
+      {encrypted !== '' && (
         <>
-          {/* Plaintext Input */}
-          <Text style={styles.label}>Plaintext</Text>
-          <TextInput
-            style={[styles.input, styles.multilineInput]}
-            placeholder="Enter text to encrypt"
-            value={plaintext}
-            onChangeText={setPlaintext}
-            multiline
-          />
+          <Text style={styles.label}>Encrypted</Text>
+          <Text style={styles.result} selectable>
+            {encrypted}
+          </Text>
 
-          {/* Encrypt Button */}
-          <TouchableOpacity style={styles.button} onPress={handlePressEncrypt}>
-            <Text style={styles.buttonText}>Encrypt</Text>
+          {/* Decrypt Button */}
+          <TouchableOpacity
+            style={[styles.button, styles.buttonSecondary]}
+            onPress={handlePressDecrypt}
+          >
+            <Text style={styles.buttonText}>Decrypt</Text>
           </TouchableOpacity>
 
-          {encrypted !== '' && (
+          {decrypted !== '' && (
             <>
-              <Text style={styles.label}>Encrypted</Text>
-              <Text style={styles.result} selectable>
-                {encrypted}
-              </Text>
-
-              {/* Decrypt Button */}
-              <TouchableOpacity
-                style={[styles.button, styles.buttonSecondary]}
-                onPress={handlePressDecrypt}
-              >
-                <Text style={styles.buttonText}>Decrypt</Text>
-              </TouchableOpacity>
-
-              {decrypted !== '' && (
-                <>
-                  <Text style={styles.label}>Decrypted</Text>
-                  <Text style={styles.result}>{decrypted}</Text>
-                </>
-              )}
+              <Text style={styles.label}>Decrypted</Text>
+              <Text style={styles.result}>{decrypted}</Text>
             </>
           )}
         </>
@@ -211,6 +214,9 @@ const styles = StyleSheet.create({
   buttonSecondary: {
     backgroundColor: '#34C759',
   },
+  buttonDisabled: {
+    backgroundColor: '#ccc',
+  },
   buttonText: {
     color: '#fff',
     fontSize: 16,
@@ -225,5 +231,11 @@ const styles = StyleSheet.create({
     marginTop: 4,
     marginBottom: 8,
     fontFamily: 'monospace',
+  },
+  errorText: {
+    color: '#FF3B30',
+    fontSize: 12,
+    marginTop: -12,
+    marginBottom: 8,
   },
 });

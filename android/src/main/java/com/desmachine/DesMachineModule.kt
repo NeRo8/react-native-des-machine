@@ -4,7 +4,6 @@ import android.util.Base64
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReadableMap
 import javax.crypto.Cipher
-import javax.crypto.SecretKey
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.DESKeySpec
 import javax.crypto.spec.IvParameterSpec
@@ -12,97 +11,100 @@ import javax.crypto.spec.IvParameterSpec
 class DesMachineModule(reactContext: ReactApplicationContext) :
   NativeDesMachineSpec(reactContext) {
 
-  private var secretKey: SecretKey? = null
-  private var mode: String = MODE_ECB
-  private var padding: String = PADDING_PKCS7
-  private var outputFormat: String = FORMAT_BASE64
-  private var ivSpec: IvParameterSpec? = null
-
   /**
-   * Set the DES machine parameters including key, mode, padding, and output format.
+   * Encrypt the provided plaintext using DES algorithm.
+   * Stateless operation - all parameters are passed with each call.
+   *
    * @param params ReadableMap containing:
    *   - key: String (required, minimum 8 characters)
    *   - mode: String (optional, default: ECB) - ECB, CBC, CFB, OFB, CTR
    *   - padding: String (optional, default: PKCS7) - PKCS7, ISO10126, ZERO, NONE
    *   - outputFormat: String (optional, default: BASE64) - BASE64, HEX
-   */
-  override fun setMachineParams(params: ReadableMap) {
-    // Extract and validate key
-    val key = params.getString("key")
-      ?: throw IllegalArgumentException("Key is required")
-    require(key.length >= 8) { "DES key must be at least 8 characters long" }
-
-    // Extract optional parameters with defaults
-    mode = params.getString("mode") ?: MODE_ECB
-    padding = params.getString("padding") ?: PADDING_PKCS7
-    outputFormat = params.getString("outputFormat") ?: FORMAT_BASE64
-
-    // Initialize secret key
-    val keyBytes = key.toByteArray(Charsets.UTF_8)
-    val desKeySpec = DESKeySpec(keyBytes)
-    val keyFactory = SecretKeyFactory.getInstance(DES_ALGORITHM)
-    secretKey = keyFactory.generateSecret(desKeySpec)
-
-    // Initialize IV for modes that require it (CBC, CFB, OFB, CTR)
-    if (mode != MODE_ECB) {
-      // Use first 8 bytes of key as IV (DES block size is 8 bytes)
-      val ivBytes = keyBytes.copyOf(8)
-      ivSpec = IvParameterSpec(ivBytes)
-    }
-  }
-
-  /**
-   * Encrypt the provided plaintext using DES algorithm.
    * @param text The plaintext to encrypt
    * @return Encrypted string in the configured output format (BASE64 or HEX)
    */
-  override fun encrypt(text: String): String {
-    val key = secretKey
-      ?: throw IllegalStateException("DES not initialized. Call setMachineParams() first.")
+  override fun encrypt(params: ReadableMap, text: String): String {
+    val config = parseParams(params)
+    val cipher = createCipher(Cipher.ENCRYPT_MODE, config)
 
-    val transformation = buildTransformation()
-    val cipher = Cipher.getInstance(transformation)
-
-    if (mode == MODE_ECB) {
-      cipher.init(Cipher.ENCRYPT_MODE, key)
-    } else {
-      cipher.init(Cipher.ENCRYPT_MODE, key, ivSpec)
-    }
-
-    val inputBytes = applyPaddingIfNeeded(text.toByteArray(Charsets.UTF_8))
+    val inputBytes = applyPaddingIfNeeded(text.toByteArray(Charsets.UTF_8), config.padding)
     val encryptedBytes = cipher.doFinal(inputBytes)
 
-    return formatOutput(encryptedBytes)
+    return formatOutput(encryptedBytes, config.outputFormat)
   }
 
   /**
    * Decrypt the provided ciphertext using DES algorithm.
+   * Stateless operation - all parameters are passed with each call.
+   *
+   * @param params ReadableMap containing:
+   *   - key: String (required, minimum 8 characters)
+   *   - mode: String (optional, default: ECB) - ECB, CBC, CFB, OFB, CTR
+   *   - padding: String (optional, default: PKCS7) - PKCS7, ISO10126, ZERO, NONE
+   *   - outputFormat: String (optional, default: BASE64) - BASE64, HEX
    * @param text Encrypted string in the configured format (BASE64 or HEX)
    * @return Decrypted plaintext
    */
-  override fun decrypt(text: String): String {
-    val key = secretKey
-      ?: throw IllegalStateException("DES not initialized. Call setMachineParams() first.")
+  override fun decrypt(params: ReadableMap, text: String): String {
+    val config = parseParams(params)
+    val cipher = createCipher(Cipher.DECRYPT_MODE, config)
 
-    val transformation = buildTransformation()
-    val cipher = Cipher.getInstance(transformation)
-
-    if (mode == MODE_ECB) {
-      cipher.init(Cipher.DECRYPT_MODE, key)
-    } else {
-      cipher.init(Cipher.DECRYPT_MODE, key, ivSpec)
-    }
-
-    val encryptedBytes = parseInput(text)
+    val encryptedBytes = parseInput(text, config.outputFormat)
     val decryptedBytes = cipher.doFinal(encryptedBytes)
 
-    return String(removePaddingIfNeeded(decryptedBytes), Charsets.UTF_8)
+    return String(removePaddingIfNeeded(decryptedBytes, config.padding), Charsets.UTF_8)
+  }
+
+  /**
+   * Parse and validate parameters from ReadableMap.
+   */
+  private fun parseParams(params: ReadableMap): DesConfig {
+    val key = params.getString("key")
+      ?: throw IllegalArgumentException("Key is required")
+    require(key.length >= 8) { "DES key must be at least 8 characters long" }
+
+    val iv = params.getString("iv")
+    if (iv != null) {
+      require(iv.length == 8) { "IV must be exactly 8 characters long" }
+    }
+
+    return DesConfig(
+      key = key,
+      iv = iv,
+      mode = params.getString("mode") ?: MODE_ECB,
+      padding = params.getString("padding") ?: PADDING_PKCS7,
+      outputFormat = params.getString("outputFormat") ?: FORMAT_BASE64
+    )
+  }
+
+  /**
+   * Create and initialize a cipher with the given configuration.
+   */
+  private fun createCipher(opMode: Int, config: DesConfig): Cipher {
+    val keyBytes = config.key.toByteArray(Charsets.UTF_8)
+    val desKeySpec = DESKeySpec(keyBytes)
+    val keyFactory = SecretKeyFactory.getInstance(DES_ALGORITHM)
+    val secretKey = keyFactory.generateSecret(desKeySpec)
+
+    val transformation = buildTransformation(config.mode, config.padding)
+    val cipher = Cipher.getInstance(transformation)
+
+    if (config.mode == MODE_ECB) {
+      cipher.init(opMode, secretKey)
+    } else {
+      // Use provided IV or first 8 bytes of key as IV (DES block size is 8 bytes)
+      val ivBytes = config.iv?.toByteArray(Charsets.UTF_8) ?: keyBytes.copyOf(8)
+      val ivSpec = IvParameterSpec(ivBytes)
+      cipher.init(opMode, secretKey, ivSpec)
+    }
+
+    return cipher
   }
 
   /**
    * Build the cipher transformation string based on mode and padding.
    */
-  private fun buildTransformation(): String {
+  private fun buildTransformation(mode: String, padding: String): String {
     val javaPadding = when (padding) {
       PADDING_PKCS7 -> "PKCS5Padding" // PKCS5 is equivalent to PKCS7 for DES
       PADDING_ISO10126 -> "ISO10126Padding"
@@ -115,7 +117,7 @@ class DesMachineModule(reactContext: ReactApplicationContext) :
   /**
    * Apply manual padding for ZERO padding mode.
    */
-  private fun applyPaddingIfNeeded(data: ByteArray): ByteArray {
+  private fun applyPaddingIfNeeded(data: ByteArray, padding: String): ByteArray {
     if (padding != PADDING_ZERO && padding != PADDING_NONE) {
       return data
     }
@@ -135,7 +137,7 @@ class DesMachineModule(reactContext: ReactApplicationContext) :
   /**
    * Remove manual padding for ZERO padding mode.
    */
-  private fun removePaddingIfNeeded(data: ByteArray): ByteArray {
+  private fun removePaddingIfNeeded(data: ByteArray, padding: String): ByteArray {
     if (padding != PADDING_ZERO) {
       return data
     }
@@ -151,7 +153,7 @@ class DesMachineModule(reactContext: ReactApplicationContext) :
   /**
    * Format encrypted bytes to the configured output format.
    */
-  private fun formatOutput(bytes: ByteArray): String {
+  private fun formatOutput(bytes: ByteArray, outputFormat: String): String {
     return when (outputFormat) {
       FORMAT_HEX -> bytes.joinToString("") { "%02x".format(it) }
       else -> Base64.encodeToString(bytes, Base64.NO_WRAP)
@@ -161,12 +163,23 @@ class DesMachineModule(reactContext: ReactApplicationContext) :
   /**
    * Parse input string from the configured format to bytes.
    */
-  private fun parseInput(text: String): ByteArray {
+  private fun parseInput(text: String, outputFormat: String): ByteArray {
     return when (outputFormat) {
       FORMAT_HEX -> text.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
       else -> Base64.decode(text, Base64.NO_WRAP)
     }
   }
+
+  /**
+   * Data class to hold DES configuration.
+   */
+  private data class DesConfig(
+    val key: String,
+    val iv: String?,
+    val mode: String,
+    val padding: String,
+    val outputFormat: String
+  )
 
   companion object {
     const val NAME = NativeDesMachineSpec.NAME
@@ -175,10 +188,6 @@ class DesMachineModule(reactContext: ReactApplicationContext) :
 
     // Mode constants
     private const val MODE_ECB = "ECB"
-    private const val MODE_CBC = "CBC"
-    private const val MODE_CFB = "CFB"
-    private const val MODE_OFB = "OFB"
-    private const val MODE_CTR = "CTR"
 
     // Padding constants
     private const val PADDING_PKCS7 = "PKCS7"
