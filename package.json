@@ -1,7 +1,7 @@
 {
   "name": "react-native-des-machine",
   "version": "0.1.0",
-  "description": "React Native module that provides simple text encryption and decryption based on the DES algorithm.",
+  "description": "React Native DES encryption and decryption library with TurboModule support. Encrypt and decrypt text using DES algorithm with multiple cipher modes (ECB, CBC, CFB, OFB, CTR), padding schemes (PKCS7, ISO10126, Zero, None), and output formats (Base64, Hex) for iOS and Android.",
   "main": "./lib/module/index.js",
   "types": "./lib/typescript/src/index.d.ts",
   "exports": {
@@ -43,7 +43,31 @@
   "keywords": [
     "react-native",
     "ios",
-    "android"
+    "android",
+    "des",
+    "encryption",
+    "decryption",
+    "crypto",
+    "cryptography",
+    "cipher",
+    "encrypt",
+    "decrypt",
+    "security",
+    "turbo-module",
+    "turbomodule",
+    "native-module",
+    "des-encryption",
+    "des-decryption",
+    "ecb",
+    "cbc",
+    "pkcs7",
+    "base64",
+    "hex",
+    "react-native-encryption",
+    "react-native-crypto",
+    "react-native-security",
+    "mobile-encryption",
+    "text-encryption"
   ],
   "repository": {
     "type": "git",
@@ -89,7 +113,6 @@
   "workspaces": [
     "example"
   ],
-  "packageManager": "yarn@4.11.0",
   "react-native-builder-bob": {
     "source": "src",
     "output": "lib",
